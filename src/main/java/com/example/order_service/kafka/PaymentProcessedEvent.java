@@ -16,6 +16,12 @@ public class PaymentProcessedEvent {
 
     private String paymentStatus;
 
+    private Long paymentId;
+    private String currency;
+    private String transactionId;
+    private String providerStatus;
+    private java.util.UUID checkoutSessionId;
+
     public PaymentProcessedEvent() {
     }
 
@@ -51,6 +57,26 @@ public class PaymentProcessedEvent {
         return paymentStatus;
     }
 
+    public Long getPaymentId() {
+        return paymentId;
+    }
+
+    public String getCurrency() {
+        return currency;
+    }
+
+    public String getTransactionId() {
+        return transactionId;
+    }
+
+    public String getProviderStatus() {
+        return providerStatus;
+    }
+
+    public java.util.UUID getCheckoutSessionId() {
+        return checkoutSessionId;
+    }
+
     public void setEventId(String eventId) {
         this.eventId = eventId;
     }
@@ -81,5 +107,25 @@ public class PaymentProcessedEvent {
 
     public void setPaymentStatus(String paymentStatus) {
         this.paymentStatus = paymentStatus;
+    }
+
+    public void setPaymentId(Long paymentId) {
+        this.paymentId = paymentId;
+    }
+
+    public void setCurrency(String currency) {
+        this.currency = currency;
+    }
+
+    public void setTransactionId(String transactionId) {
+        this.transactionId = transactionId;
+    }
+
+    public void setProviderStatus(String providerStatus) {
+        this.providerStatus = providerStatus;
+    }
+
+    public void setCheckoutSessionId(java.util.UUID checkoutSessionId) {
+        this.checkoutSessionId = checkoutSessionId;
     }
 }

@@ -5,6 +5,7 @@ import com.example.order_service.dto.CreateOrderRequest;
 import com.example.order_service.dto.OrderSummaryResponse;
 import com.example.order_service.dto.UserResponse;
 import com.example.order_service.entity.Order;
+import com.example.order_service.repository.CheckoutSessionRepository;
 import com.example.order_service.repository.OrderRepository;
 import com.example.order_service.security.OrderJwtValidator;
 import com.example.order_service.service.OrderService;
@@ -22,15 +23,18 @@ public class OrderController {
     private final OrderRepository orderRepository;
     private final UserClient userClient;
     private final OrderJwtValidator orderJwtValidator;
+    private final CheckoutSessionRepository checkoutSessionRepository;
 
     public OrderController(OrderService service,
                            OrderRepository orderRepository,
                            UserClient userClient,
-                           OrderJwtValidator orderJwtValidator) {
+                           OrderJwtValidator orderJwtValidator,
+                           CheckoutSessionRepository checkoutSessionRepository) {
         this.service = service;
         this.orderRepository = orderRepository;
         this.userClient = userClient;
         this.orderJwtValidator = orderJwtValidator;
+        this.checkoutSessionRepository = checkoutSessionRepository;
     }
 
     @PostMapping
@@ -73,11 +77,20 @@ public class OrderController {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Order access denied");
         }
 
-        return new OrderSummaryResponse(
+        OrderSummaryResponse response = new OrderSummaryResponse(
                 order.getId(),
                 order.getUserId(),
                 order.getTotalAmount(),
                 order.getStatus()
         );
+        checkoutSessionRepository.findByOrderId(order.getId()).ifPresent(session -> {
+            response.setCheckoutSessionId(session.getId());
+            response.setCheckoutSessionStatus(session.getStatus());
+            response.setCheckoutSessionEligible(
+                    "ACTIVE".equals(session.getStatus())
+                            && !session.isPaymentStartInProgress()
+                            && !session.getExpiresAt().isBefore(java.time.LocalDateTime.now()));
+        });
+        return response;
     }
 }

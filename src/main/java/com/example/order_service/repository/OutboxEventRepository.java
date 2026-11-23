@@ -1,3 +1,4 @@
+
 package com.example.order_service.repository;
 
 import com.example.order_service.entity.OutboxEvent;
@@ -11,4 +12,6 @@ public interface OutboxEventRepository
         extends JpaRepository<OutboxEvent, Long> {
 
     List<OutboxEvent> findTop100ByPublishedFalseOrderByCreatedAtAsc();
+
+    boolean existsByEventId(String eventId);
 }

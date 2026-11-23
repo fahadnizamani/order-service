@@ -1,3 +1,4 @@
+
 package com.example.order_service.service;
 
 import com.example.order_service.client.ProductClient;
@@ -16,17 +17,21 @@ import com.example.order_service.repository.OrderRepository;
 import com.example.order_service.repository.OutboxEventRepository;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.List;
-import java.util.UUID;
 
 @Service
 public class OrderService {
+
+    private static final String PENDING_PAYMENT = "PENDING_PAYMENT";
+    private static final String ORDER_CREATED = "ORDER_CREATED";
 
     private final OrderRepository orderRepository;
     private final ProductClient productClient;
@@ -35,12 +40,14 @@ public class OrderService {
     private final OutboxEventRepository outboxEventRepository;
     private final ObjectMapper objectMapper;
 
-    public OrderService(OrderRepository orderRepository,
-                        ProductClient productClient,
-                        UserClient userClient,
-                        OrderEventProducer orderEventProducer,
-                        OutboxEventRepository outboxEventRepository,
-                        ObjectMapper objectMapper) {
+    public OrderService(
+            OrderRepository orderRepository,
+            ProductClient productClient,
+            UserClient userClient,
+            OrderEventProducer orderEventProducer,
+            OutboxEventRepository outboxEventRepository,
+            ObjectMapper objectMapper) {
+
         this.orderRepository = orderRepository;
         this.productClient = productClient;
         this.userClient = userClient;
@@ -49,135 +56,205 @@ public class OrderService {
         this.objectMapper = objectMapper;
     }
 
+    /**
+     * Creates a draft order for the checkout session.
+     *
+     * IMPORTANT:
+     * This method does not publish ORDER_CREATED.
+     * Checkout may be opened without the customer placing the order.
+     */
     @Transactional
     public Order placeOrder(
             Long userId,
             String authorizationHeader,
             CreateOrderRequest request) {
 
+        validateItems(request);
+
         Order order = new Order();
         order.setUserId(userId);
-        order.setStatus("PENDING_PAYMENT");
+        order.setStatus(PENDING_PAYMENT);
 
-        BigDecimal total = BigDecimal.ZERO;
+        populateOrderItems(order, authorizationHeader, request);
 
-        for (CreateOrderItemRequest requestedItem : request.getItems()) {
+        return orderRepository.saveAndFlush(order);
+    }
 
-            if (requestedItem.getQuantity() <= 0) {
-                throw new IllegalArgumentException(
-                        "Quantity must be greater than zero"
-                );
-            }
+    /**
+     * Updates the existing draft order using the latest cart.
+     *
+     * The caller must already hold the checkout-session lock.
+     * We also lock the order row before changing its items.
+     */
+    @Transactional
+    public Order updateDraftOrder(
+            Long orderId,
+            Long userId,
+            String authorizationHeader,
+            CreateOrderRequest request) {
 
-            ProductResponse product =
-                    productClient.getProduct(
-                            requestedItem.getProductId(),
-                            authorizationHeader
-                    );
+        validateItems(request);
 
-            if (product.getQuantity() < requestedItem.getQuantity()) {
-                throw new IllegalStateException(
-                        "Insufficient inventory for product: "
-                                + product.getName()
-                );
-            }
+        Order order = orderRepository.findByIdForUpdate(orderId)
+                .orElseThrow(() -> new ResponseStatusException(
+                        HttpStatus.NOT_FOUND,
+                        "Order not found"));
 
-            BigDecimal subtotal = product.getPrice()
-                    .multiply(
-                            BigDecimal.valueOf(requestedItem.getQuantity())
-                    );
-
-            OrderItem orderItem = new OrderItem(
-                    product.getId(),
-                    product.getName(),
-                    product.getPrice(),
-                    requestedItem.getQuantity(),
-                    subtotal
-            );
-
-            order.addItem(orderItem);
-
-            total = total.add(subtotal);
+        if (!order.getUserId().equals(userId)) {
+            throw new ResponseStatusException(
+                    HttpStatus.FORBIDDEN,
+                    "Order access denied");
         }
 
-        order.setTotalAmount(total);
-        Order savedOrder = orderRepository.save(order);
-       // return orderRepository.save(order);
+        if (!PENDING_PAYMENT.equals(order.getStatus())) {
+            throw new ResponseStatusException(
+                    HttpStatus.CONFLICT,
+                    "Only draft orders can be updated");
+        }
 
-        // Build OrderCreatedEvent START
+        // Order.items uses orphanRemoval=true.
+        // Clearing the collection deletes the old order items.
+        order.getItems().clear();
+
+        populateOrderItems(order, authorizationHeader, request);
+
+        return orderRepository.saveAndFlush(order);
+    }
+
+    /**
+     * Creates the ORDER_CREATED outbox event after Payment Service
+     * has persisted a payment attempt.
+     *
+     * This method is idempotent for a given order ID.
+     */
+    @Transactional
+    public void publishOrderCreated(Long orderId) {
+
+        Order order = orderRepository.findWithItemsById(orderId)
+                .orElseThrow(() -> new ResponseStatusException(
+                        HttpStatus.NOT_FOUND,
+                        "Order not found"));
+
+        String eventId = ORDER_CREATED + ":" + order.getId();
+
+        if (outboxEventRepository.existsByEventId(eventId)) {
+            return;
+        }
 
         List<OrderItemEvent> itemEvents =
-                savedOrder.getItems()
+                order.getItems()
                         .stream()
                         .map(item -> new OrderItemEvent(
                                 item.getProductId(),
                                 item.getProductName(),
                                 item.getUnitPrice(),
                                 item.getQuantity(),
-                                item.getSubtotal()
-                        ))
+                                item.getSubtotal()))
                         .toList();
 
-        OrderCreatedEvent event =
-                new OrderCreatedEvent(
-                        UUID.randomUUID().toString(),
-                        "ORDER_CREATED",
-                        1,
-                        Instant.now().toString(),
-                        savedOrder.getId(),
-                        savedOrder.getUserId(),
-                        savedOrder.getTotalAmount(),
-                        itemEvents
-                );
-
-        // Build OrderCreatedEvent END
-        //orderEventProducer.sendOrderCreatedEvent(event);
+        OrderCreatedEvent event = new OrderCreatedEvent(
+                eventId,
+                ORDER_CREATED,
+                1,
+                Instant.now().toString(),
+                order.getId(),
+                order.getUserId(),
+                order.getTotalAmount(),
+                itemEvents
+        );
 
         try {
-
             OutboxEvent outboxEvent = new OutboxEvent();
 
-            outboxEvent.setEventId(event.getEventId());
-            outboxEvent.setEventType(event.getEventType());
+            outboxEvent.setEventId(eventId);
+            outboxEvent.setEventType(ORDER_CREATED);
             outboxEvent.setTopic("order-created");
-            outboxEvent.setPayload(objectMapper.writeValueAsString(event));
+            outboxEvent.setPayload(
+                    objectMapper.writeValueAsString(event));
             outboxEvent.setCreatedAt(LocalDateTime.now());
             outboxEvent.setPublished(false);
 
-            outboxEventRepository.save(outboxEvent);
+            outboxEventRepository.saveAndFlush(outboxEvent);
 
-            System.out.println(
-                    ">>> ORDER_CREATED event stored in OUTBOX. eventId="
-                            + event.getEventId()
-                            + ", orderId="
-                            + event.getOrderId()
-            );
-
-        } catch (JsonProcessingException e) {
-
+        } catch (JsonProcessingException ex) {
             throw new IllegalStateException(
                     "Failed to serialize ORDER_CREATED event",
-                    e
-            );
+                    ex);
         }
-
-        return savedOrder;
     }
 
+    /**
+     * Existing email-based order creation method.
+     */
     @Transactional
     public Order placeOrder(
             String email,
             String authorizationHeader,
             CreateOrderRequest request) {
 
-        UserResponse user =
-                userClient.getUserByEmail(email, authorizationHeader);
+        UserResponse user = userClient.getUserByEmail(
+                email, authorizationHeader);
 
         return placeOrder(
                 user.getId(),
                 authorizationHeader,
-                request
-        );
+                request);
     }
 
+    private void validateItems(CreateOrderRequest request) {
+
+        if (request == null
+                || request.getItems() == null
+                || request.getItems().isEmpty()) {
+
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "At least one order item is required");
+        }
+    }
+
+    private void populateOrderItems(
+            Order order,
+            String authorizationHeader,
+            CreateOrderRequest request) {
+
+        BigDecimal total = BigDecimal.ZERO;
+
+        for (CreateOrderItemRequest requestedItem : request.getItems()) {
+
+            if (requestedItem.getProductId() == null
+                    || requestedItem.getQuantity() <= 0) {
+
+                throw new ResponseStatusException(
+                        HttpStatus.BAD_REQUEST,
+                        "Product ID and a positive quantity are required");
+            }
+
+            ProductResponse product = productClient.getProduct(
+                    requestedItem.getProductId(),
+                    authorizationHeader);
+
+            if (product.getQuantity() < requestedItem.getQuantity()) {
+                throw new ResponseStatusException(
+                        HttpStatus.CONFLICT,
+                        "Insufficient inventory for product: "
+                                + product.getName());
+            }
+
+            BigDecimal subtotal = product.getPrice().multiply(
+                    BigDecimal.valueOf(requestedItem.getQuantity()));
+
+            OrderItem orderItem = new OrderItem(
+                    product.getId(),
+                    product.getName(),
+                    product.getPrice(),
+                    requestedItem.getQuantity(),
+                    subtotal);
+
+            order.addItem(orderItem);
+            total = total.add(subtotal);
+        }
+
+        order.setTotalAmount(total);
+    }
 }
