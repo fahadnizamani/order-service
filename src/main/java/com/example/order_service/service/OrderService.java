@@ -30,7 +30,7 @@ import java.util.List;
 @Service
 public class OrderService {
 
-    private static final String PENDING_PAYMENT = "PENDING_PAYMENT";
+    private static final String PENDING = "PENDING";
     private static final String ORDER_CREATED = "ORDER_CREATED";
 
     private final OrderRepository orderRepository;
@@ -73,7 +73,7 @@ public class OrderService {
 
         Order order = new Order();
         order.setUserId(userId);
-        order.setStatus(PENDING_PAYMENT);
+        order.setStatus(PENDING);
 
         populateOrderItems(order, authorizationHeader, request);
 
@@ -106,7 +106,7 @@ public class OrderService {
                     "Order access denied");
         }
 
-        if (!PENDING_PAYMENT.equals(order.getStatus())) {
+        if (!PENDING.equals(order.getStatus())) {
             throw new ResponseStatusException(
                     HttpStatus.CONFLICT,
                     "Only draft orders can be updated");

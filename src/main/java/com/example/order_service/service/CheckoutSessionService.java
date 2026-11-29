@@ -153,7 +153,7 @@ public class CheckoutSessionService {
                                                 HttpStatus.NOT_FOUND,
                                                 "Order not found"));
 
-                        if ("PENDING_PAYMENT".equals(order.getStatus())) {
+                        if ("PENDING".equals(order.getStatus())) {
 
                             orderService.updateDraftOrder(
                                     order.getId(),
@@ -269,7 +269,7 @@ public class CheckoutSessionService {
                 .orElse(null);
 
         if (order != null
-                && "PENDING_PAYMENT".equals(order.getStatus())) {
+                && "PENDING".equals(order.getStatus())) {
 
             order.setStatus(sessionStatus);
             orderRepository.save(order);
@@ -462,7 +462,7 @@ public class CheckoutSessionService {
                             "Order not found"));
 
             if (!"ACTIVE".equals(session.getStatus())
-                    || !"PENDING_PAYMENT".equals(order.getStatus())
+                    || !"PENDING".equals(order.getStatus())
                     || session.isPaymentStartInProgress()
                     || session.getExpiresAt().isBefore(LocalDateTime.now())) {
 
